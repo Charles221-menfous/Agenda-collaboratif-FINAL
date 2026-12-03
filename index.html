@@ -80,7 +80,7 @@
         .section-menteur h2 { text-align: center; color: #333; font-size: 18px; margin: 10px 0 15px; }
         .columns { display: flex; gap: 10px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 10px; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; touch-action: pan-x pan-y; }
         .colonne { flex: 0 0 85%; max-width: 360px; display: flex; flex-direction: column; gap: 8px; scroll-snap-align: start; }
-        .colonne-header { font-weight: bold; font-size: 17px; text-align: center; background-color: #9e45a0; color: white; border-radius: 5px; padding: 10px 8px; }
+        .colonne-header { font-weight: bold; font-size: 17px; text-align: center; background-color: #4c9daf; color: white; border-radius: 5px; padding: 10px 8px; }
         .colonne-nom { font-size: 13px; font-weight: normal; margin-top: 4px; cursor: pointer; overflow-wrap: break-word; word-break: break-word; }
         .colonne-nom:hover { text-decoration: underline; }
         .colonne-body { border: 1px solid #ccc; border-radius: 5px; background-color: white; padding: 8px; min-height: 140px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
@@ -93,8 +93,8 @@
         .photo-menu button { display: block; width: 100%; text-align: left; background: none; border: none; padding: 10px 12px; font-size: 13px; cursor: pointer; }
         .photo-menu button:hover { background-color: #f0f0f0; }
         .photo-menu .option-supprimer { color: #c30000; font-weight: bold; }
-        .add-photo-button { background-color: #9e45a0; color: white; border: none; border-radius: 3px; padding: 8px; font-size: 14px; cursor: pointer; }
-        .add-photo-button:hover { background-color: #af4bb1; }
+        .add-photo-button { background-color: #4c9daf; color: white; border: none; border-radius: 3px; padding: 8px; font-size: 14px; cursor: pointer; }
+        .add-photo-button:hover { background-color: #4586a0; }
         .colonne-vide { color: #999; font-size: 13px; text-align: center; padding: 12px 4px; }
         .uploading { color: #4c9daf; font-size: 13px; text-align: center; }
         .lightbox { display: none; position: fixed; z-index: 100; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.75); }
@@ -157,7 +157,6 @@
 
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-storage-compat.js"></script>
 
     <script>
         const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -205,7 +204,6 @@
         let db = null;
         let useFirestore = false;
         let desinscription = null;
-        let storage = null;
 
         function localKey() { return 'agenda-' + currentMonth; }
         function loadLocal() {
@@ -217,7 +215,6 @@
         try {
             firebase.initializeApp(firebaseConfig);
             db = firebase.firestore();
-            storage = firebase.storage();
             useFirestore = true;
         } catch (e) {
             console.warn('Firebase non configuré : sauvegarde locale uniquement.');
@@ -671,7 +668,7 @@
         }
 
         function ajouterPhoto(n) {
-            if (!storage || !db) {
+            if (!db) {
                 alert("Firebase n'est pas disponible : les photos ne peuvent pas être partagées.");
                 return;
             }
@@ -686,31 +683,65 @@
             input.click();
         }
 
-        function envoyerPhoto(n, file) {
+        // Compresse l'image en petit JPEG (base64) pour la stocker directement dans Firestore
+        function compresserImage(file, tailleMax, qualite) {
+            return new Promise((resoudre, rejeter) => {
+                const lecteur = new FileReader();
+                lecteur.onload = () => {
+                    const img = new Image();
+                    img.onload = () => {
+                        let l = img.width, h = img.height;
+                        const maxCote = 1200;
+                        if (l > maxCote || h > maxCote) {
+                            const r = Math.min(maxCote / l, maxCote / h);
+                            l = Math.round(l * r);
+                            h = Math.round(h * r);
+                        }
+                        const canvas = document.createElement('canvas');
+                        canvas.width = l;
+                        canvas.height = h;
+                        canvas.getContext('2d').drawImage(img, 0, 0, l, h);
+                        resoudre(canvas.toDataURL('image/jpeg', qualite));
+                    };
+                    img.onerror = rejeter;
+                    img.src = lecteur.result;
+                };
+                lecteur.onerror = rejeter;
+                lecteur.readAsDataURL(file);
+            });
+        }
+
+        async function envoyerPhoto(n, file) {
             const body = document.getElementById('colonne-body-' + n);
             const statut = document.createElement('div');
             statut.className = 'uploading';
             statut.textContent = 'Envoi en cours...';
             body.insertBefore(statut, body.children[1]);
 
-            const id = Date.now() + '-' + Math.floor(Math.random() * 1000000);
-            const ref = storage.ref('menteur/colonne-' + n + '/' + id + '-' + file.name);
-
-            ref.put(file).then(() => ref.getDownloadURL()).then(url => {
-                return db.collection('menteur_photos').add({
+            try {
+                let image = await compresserImage(file, 1200, 0.7);
+                // si le résultat dépasse ~900 Ko, on compresse davantage
+                let qualite = 0.7, maxCote = 1200;
+                while (image.length > 900000 && maxCote > 400) {
+                    maxCote = Math.round(maxCote * 0.7);
+                    qualite = Math.max(0.4, qualite - 0.1);
+                    image = await compresserImage(file, maxCote, qualite);
+                }
+                if (image.length > 1000000) {
+                    throw new Error("Photo trop grande, essaie d'en prendre une plus petite.");
+                }
+                await db.collection('menteur_photos').add({
                     colonne: n,
-                    url: url,
-                    chemin: ref.fullPath,
+                    image: image,
                     nom: file.name,
                     cree: Date.now()
                 });
-            }).then(() => {
                 statut.remove();
-            }).catch(err => {
+            } catch (err) {
                 console.error(err);
                 statut.remove();
-                alert("Erreur d'envoi de la photo : " + (err.code || err.message));
-            });
+                alert("Erreur d'envoi de la photo : " + (err.message || err.code || err));
+            }
         }
 
         function renderPhoto(photo, id) {
@@ -724,10 +755,10 @@
             card.dataset.id = id;
 
             const img = document.createElement('img');
-            img.src = photo.url;
+            img.src = photo.image || photo.url;
             img.alt = photo.nom || 'Photo';
             img.addEventListener('click', () => {
-                document.getElementById('lightbox-img').src = photo.url;
+                document.getElementById('lightbox-img').src = photo.image || photo.url;
                 document.getElementById('lightbox').style.display = 'block';
             });
 
@@ -749,7 +780,7 @@
             optionSupprimer.textContent = ' Supprimer';
             optionSupprimer.addEventListener('click', () => {
                 fermerPhotoMenus();
-                supprimerPhoto(id, photo.chemin, n);
+                supprimerPhoto(id);
             });
             menu.appendChild(optionSupprimer);
 
@@ -759,15 +790,12 @@
             body.insertBefore(card, body.children[1]);
         }
 
-        function supprimerPhoto(id, chemin, n) {
+        function supprimerPhoto(id) {
             if (!db) return;
             db.collection('menteur_photos').doc(id).delete().catch(err => {
                 console.error(err);
                 alert("Erreur de suppression : " + err.code);
             });
-            if (chemin && storage) {
-                storage.ref(chemin).delete().catch(err => console.warn(err));
-            }
         }
 
         function ecouterPhotos() {
